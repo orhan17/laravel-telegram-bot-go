@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"strings"
 )
 
 // The methods below are typed shortcuts for common Bot API methods. Each
@@ -186,23 +188,55 @@ func (b *Bot) DeleteMyCommands(ctx context.Context, params Params) (bool, error)
 
 // GetUpdates returns the bot's waiting updates. It fails while the bot has a
 // webhook.
+//
+// An update that doesn't decode is left out, and doesn't cost the others:
+// GetUpdates returns them with an error that joins a [*BadUpdateError] for
+// each update left out. Confirm those too, with an offset past their
+// UpdateID, or Telegram sends them again.
 func (b *Bot) GetUpdates(ctx context.Context, params Params) ([]*Update, error) {
-	raw, err := b.Call[[]jsontext.Value](ctx, "getUpdates", params)
+	result, err := b.call(ctx, "getUpdates", params)
 	if err != nil {
 		return nil, err
 	}
+	var raw []jsontext.Value
+	if err := json.Unmarshal(result, &raw, lenient...); err != nil {
+		return nil, fmt.Errorf("telegram: the getUpdates result doesn't decode: %w", err)
+	}
 
 	updates := make([]*Update, 0, len(raw))
+	var bad []error
 	for _, data := range raw {
 		update, err := ParseUpdate(data)
 		if err != nil {
-			return nil, err
+			var id struct {
+				UpdateID int64 `json:"update_id"`
+			}
+			json.Unmarshal(data, &id, lenient...)
+			bad = append(bad, &BadUpdateError{UpdateID: id.UpdateID, Err: err})
+			continue
 		}
 		updates = append(updates, update)
 	}
 
-	return updates, nil
+	return updates, errors.Join(bad...)
 }
+
+// lenient are the options that read JSON Telegram sent even with invalid
+// UTF-8 or a duplicate name, which json/v2 rejects by default.
+var lenient = []json.Options{jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true)}
+
+// BadUpdateError is an update in the answer of getUpdates that doesn't
+// decode. Err wraps [ErrBadUpdate].
+type BadUpdateError struct {
+	UpdateID int64
+	Err      error
+}
+
+func (e *BadUpdateError) Error() string {
+	return fmt.Sprintf("telegram: update %d: %s", e.UpdateID, strings.TrimPrefix(e.Err.Error(), "telegram: "))
+}
+
+func (e *BadUpdateError) Unwrap() error { return e.Err }
 
 // SetWebhook sets the bot's webhook. telegram:webhook --setup calls it with
 // the configuration.

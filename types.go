@@ -48,42 +48,86 @@ type Chat struct {
 	IsForum   bool   `json:"is_forum,omitzero"`
 }
 
-// Message is a message, or a channel post.
+// Message is a message, or a channel post. Fields that hold
+// jsontext.Value are as Telegram sent them.
 type Message struct {
-	MessageID       int64           `json:"message_id"`
-	MessageThreadID int64           `json:"message_thread_id,omitzero"`
-	From            *User           `json:"from,omitzero"`
-	SenderChat      *Chat           `json:"sender_chat,omitzero"`
-	Date            int64           `json:"date"`
-	Chat            Chat            `json:"chat"`
-	IsTopicMessage  bool            `json:"is_topic_message,omitzero"`
-	ReplyToMessage  *Message        `json:"reply_to_message,omitzero"`
-	ViaBot          *User           `json:"via_bot,omitzero"`
-	EditDate        int64           `json:"edit_date,omitzero"`
-	MediaGroupID    string          `json:"media_group_id,omitzero"`
-	Text            string          `json:"text,omitzero"`
-	Entities        []MessageEntity `json:"entities,omitzero"`
-	Caption         string          `json:"caption,omitzero"`
-	CaptionEntities []MessageEntity `json:"caption_entities,omitzero"`
-	Animation       *Animation      `json:"animation,omitzero"`
-	Audio           *Audio          `json:"audio,omitzero"`
-	Document        *Document       `json:"document,omitzero"`
-	Photo           []PhotoSize     `json:"photo,omitzero"`
-	Sticker         *Sticker        `json:"sticker,omitzero"`
-	Video           *Video          `json:"video,omitzero"`
-	VideoNote       *VideoNote      `json:"video_note,omitzero"`
-	Voice           *Voice          `json:"voice,omitzero"`
-	Contact         *Contact        `json:"contact,omitzero"`
-	Dice            *Dice           `json:"dice,omitzero"`
-	Poll            *Poll           `json:"poll,omitzero"`
-	Venue           *Venue          `json:"venue,omitzero"`
-	Location        *Location       `json:"location,omitzero"`
-	NewChatMembers  []User          `json:"new_chat_members,omitzero"`
-	LeftChatMember  *User           `json:"left_chat_member,omitzero"`
-	NewChatTitle    string          `json:"new_chat_title,omitzero"`
-	PinnedMessage   *Message        `json:"pinned_message,omitzero"`
-	WebAppData      *WebAppData     `json:"web_app_data,omitzero"`
-	ReplyMarkup     jsontext.Value  `json:"reply_markup,omitzero"`
+	MessageID       int64 `json:"message_id"`
+	MessageThreadID int64 `json:"message_thread_id,omitzero"`
+	// BusinessConnectionID is set on a message of a business account the
+	// bot manages. Replies with Context take it, so they go out on behalf
+	// of the business account.
+	BusinessConnectionID string          `json:"business_connection_id,omitzero"`
+	From                 *User           `json:"from,omitzero"`
+	SenderChat           *Chat           `json:"sender_chat,omitzero"`
+	Date                 int64           `json:"date"`
+	Chat                 Chat            `json:"chat"`
+	IsTopicMessage       bool            `json:"is_topic_message,omitzero"`
+	ReplyToMessage       *Message        `json:"reply_to_message,omitzero"`
+	ViaBot               *User           `json:"via_bot,omitzero"`
+	EditDate             int64           `json:"edit_date,omitzero"`
+	MediaGroupID         string          `json:"media_group_id,omitzero"`
+	Text                 string          `json:"text,omitzero"`
+	Entities             []MessageEntity `json:"entities,omitzero"`
+	Caption              string          `json:"caption,omitzero"`
+	CaptionEntities      []MessageEntity `json:"caption_entities,omitzero"`
+	Animation            *Animation      `json:"animation,omitzero"`
+	Audio                *Audio          `json:"audio,omitzero"`
+	Document             *Document       `json:"document,omitzero"`
+	Photo                []PhotoSize     `json:"photo,omitzero"`
+	Sticker              *Sticker        `json:"sticker,omitzero"`
+	Video                *Video          `json:"video,omitzero"`
+	VideoNote            *VideoNote      `json:"video_note,omitzero"`
+	Voice                *Voice          `json:"voice,omitzero"`
+	Contact              *Contact        `json:"contact,omitzero"`
+	Dice                 *Dice           `json:"dice,omitzero"`
+	Poll                 *Poll           `json:"poll,omitzero"`
+	Venue                *Venue          `json:"venue,omitzero"`
+	Location             *Location       `json:"location,omitzero"`
+	NewChatMembers       []User          `json:"new_chat_members,omitzero"`
+	LeftChatMember       *User           `json:"left_chat_member,omitzero"`
+	NewChatTitle         string          `json:"new_chat_title,omitzero"`
+	PinnedMessage        *Message        `json:"pinned_message,omitzero"`
+	WebAppData           *WebAppData     `json:"web_app_data,omitzero"`
+	ReplyMarkup          jsontext.Value  `json:"reply_markup,omitzero"`
+
+	Game                  jsontext.Value `json:"game,omitzero"`
+	NewChatPhoto          []PhotoSize    `json:"new_chat_photo,omitzero"`
+	DeleteChatPhoto       bool           `json:"delete_chat_photo,omitzero"`
+	GroupChatCreated      bool           `json:"group_chat_created,omitzero"`
+	SupergroupChatCreated bool           `json:"supergroup_chat_created,omitzero"`
+	ChannelChatCreated    bool           `json:"channel_chat_created,omitzero"`
+	// MigrateToChatID is the new ID of a group that became a supergroup,
+	// and MigrateFromChatID the old one, in the supergroup.
+	MigrateToChatID              int64              `json:"migrate_to_chat_id,omitzero"`
+	MigrateFromChatID            int64              `json:"migrate_from_chat_id,omitzero"`
+	Invoice                      *Invoice           `json:"invoice,omitzero"`
+	SuccessfulPayment            *SuccessfulPayment `json:"successful_payment,omitzero"`
+	PassportData                 jsontext.Value     `json:"passport_data,omitzero"`
+	ProximityAlertTriggered      jsontext.Value     `json:"proximity_alert_triggered,omitzero"`
+	VideoChatStarted             jsontext.Value     `json:"video_chat_started,omitzero"`
+	VideoChatEnded               jsontext.Value     `json:"video_chat_ended,omitzero"`
+	VideoChatParticipantsInvited jsontext.Value     `json:"video_chat_participants_invited,omitzero"`
+}
+
+// Invoice is an invoice for a payment.
+type Invoice struct {
+	Title          string `json:"title"`
+	Description    string `json:"description"`
+	StartParameter string `json:"start_parameter"`
+	Currency       string `json:"currency"`
+	TotalAmount    int64  `json:"total_amount"`
+}
+
+// SuccessfulPayment is a payment the bot received. TotalAmount is in the
+// smallest units of Currency, such as cents.
+type SuccessfulPayment struct {
+	Currency                string         `json:"currency"`
+	TotalAmount             int64          `json:"total_amount"`
+	InvoicePayload          string         `json:"invoice_payload"`
+	ShippingOptionID        string         `json:"shipping_option_id,omitzero"`
+	OrderInfo               jsontext.Value `json:"order_info,omitzero"`
+	TelegramPaymentChargeID string         `json:"telegram_payment_charge_id"`
+	ProviderPaymentChargeID string         `json:"provider_payment_charge_id"`
 }
 
 // MessageEntity is a special part of a message's text, such as a command,

@@ -5,7 +5,7 @@ A port of [irazasyed/telegram-bot-sdk](https://github.com/irazasyed/telegram-bot
 - Several bots from the environment, with a default one
 - A webhook route that checks Telegram's secret token in constant time and turns each request into a typed `Update`
 - Commands such as `/start` and `/help`, with aliases, arguments (`{name} {age: \d+}`) and the bot's username suffix (`/start@AcmeBot`), and a generated `/help`
-- Handlers by update type (`message`, `message.photo`, `callback_query`, `inline_query` and so on) and an `UpdateReceived` event for every update
+- Handlers by update type (`message`, `message.photo`, `message.successful_payment`, `callback_query`, `inline_query` and so on) and an `UpdateReceived` event for every update
 - Replies from inside a command: `c.Reply`, `c.ReplyWithPhoto`, `c.ReplyWithChatAction`, `c.AnswerCallbackQuery`, `c.TriggerCommand`
 - `telegram:webhook`, `telegram:poll` and `telegram:commands` console commands
 - A Bot API client with typed methods, uploads, `Call` for any method and one wait on `429 Too Many Requests`
@@ -81,7 +81,7 @@ var Weather = telegrambot.NewCommand("weather", "The forecast for a city", func(
 }).WithPattern(`{city} {days: \d+}`).WithAliases("forecast")
 ```
 
-- **Arguments:** `c.Arguments` is the text after the command, up to the next command in the message. A pattern names its parts: `{name}` is a word, and `{name: regexp}` matches the expression. `c.Args` holds the arguments that matched; a missing one is absent, and so are those after it.
+- **Arguments:** `c.Arguments` is the text after the command, up to the next command in the message. A pattern names its parts: `{name}` is a word, and `{name: regexp}` matches the expression. Each argument ends at a space or the end of the text, so `{mode: on|off}` doesn't match `onward`, and patterns ignore case, as in the PHP SDK (`(?-i:...)` makes a part case-sensitive). `c.Args` holds the arguments that matched; a missing one is absent, and so are those after it.
 - **Usernames:** in groups, users address a bot as `/start@AcmeBot`. With `TELEGRAM_BOT_USERNAME` set, commands addressed to other bots are ignored.
 - **Help:** the package adds `/help` (alias `/listcommands`), which lists every command with its description. An unknown command runs it in a private chat, or when it names the bot. Add your own `help` command to replace it, or set `cfg.WithoutHelp`.
 - **Hidden commands:** a command with a `Hidden() bool` method that returns true (`NewCommand(...).Hide()`) runs, but stays out of `/help` and the menu.
@@ -108,6 +108,8 @@ func (Subscribe) Handle(c *telegrambot.Context) error {
 ### Handlers
 
 Handlers run for updates of one type: `"message"`, `"edited_message"`, `"channel_post"`, `"callback_query"`, `"inline_query"`, `"my_chat_member"` and every other field of Telegram's `Update`; a message type after a dot, such as `"message.photo"` or `"message.location"`; or `"*"` for every update.
+
+The message types are those of the PHP SDK, which `Message.Type()` returns: `text`, `audio`, `animation`, `dice`, `document`, `game`, `photo`, `sticker`, `video`, `video_note`, `voice`, `contact`, `location`, `venue`, `poll`, `new_chat_members`, `left_chat_member`, `new_chat_title`, `new_chat_photo`, `delete_chat_photo`, `group_chat_created`, `supergroup_chat_created`, `channel_chat_created`, `migrate_to_chat_id`, `migrate_from_chat_id`, `pinned_message`, `invoice`, `successful_payment`, `passport_data`, `proximity_alert_triggered`, `video_chat_started`, `video_chat_ended`, `video_chat_participants_invited` and `web_app_data`. The PHP SDK's older names work too: `new_chat_member` runs with `new_chat_members`, and `voice_chat_started` and the other voice chat events with the video chat events Telegram renamed them to. Any other message type would never run, so the application refuses to start with it.
 
 ```go
 telegrambot.OnCallbackQuery(func(c *telegrambot.Context) error {
@@ -136,7 +138,7 @@ A message that ran a command doesn't run the `message` handlers. Commands run on
 
 For each update, the package dispatches the `telegrambot.UpdateReceived` event, then runs the message's commands, then the handlers. A listener, command or handler that returns an error or panics is reported with `laravel.Report` as a `*telegrambot.HandlerError` and doesn't stop the others. The webhook answers `200 OK` all the same, because Telegram sends an update again and again until it gets one.
 
-Telegram waits for the answer and sends the update again when it takes too long, so queue slow work.
+The webhook route has a timeout, `cfg.WebhookTimeout`, 30 seconds unless set (a negative value removes it). Past it, the route answers `503`, and Telegram sends the update again, so a command that already wrote to the database runs a second time. To answer in time, commands and handlers run with a context whose deadline is a tenth earlier: Bot API calls and queries that take `c` end there, and a `429 Too Many Requests` wait that wouldn't fit fails the call at once instead of waiting. Still, queue slow work, and for commands with side effects, such as `Subscribe` above, skip a `c.Update.UpdateID` you have handled already.
 
 ### Replies
 
@@ -153,6 +155,8 @@ c.ReplyWith("sendLocation", telegrambot.Params{"latitude": 40.4093, "longitude":
 ```
 
 `telegrambot.ReplyKeyboard`, `telegrambot.RemoveKeyboard` and `telegrambot.ForceReply` are the other `reply_markup` values.
+
+A reply to a business message, from a business account the bot manages, takes its `business_connection_id`, so it goes out on behalf of the business account.
 
 ### Several bots
 
@@ -176,6 +180,8 @@ telegrambot.New(func(cfg *telegrambot.Config) {
 })
 ```
 
+Listing the default bot in `TELEGRAM_BOTS` too, as in `TELEGRAM_BOTS=main,support`, keeps the settings of `TELEGRAM_BOT_TOKEN` and its neighbours, unless `TELEGRAM_MAIN_BOT_TOKEN` is set.
+
 Pass `--all` to the console commands to act on every bot, or the bot's name: `laravel telegram:webhook support --setup`.
 
 ### The Bot API
@@ -191,7 +197,7 @@ ok, err := bot.Call[bool](ctx, "setChatTitle", telegrambot.Params{"chat_id": cha
 
 Typed methods cover the common ones: `GetMe`, `SendMessage`, `SendPhoto` and the other senders, `SendMediaGroup`, `EditMessageText`, `DeleteMessage`, `AnswerCallbackQuery`, `AnswerInlineQuery`, `GetFile`, `DownloadFile`, `SetMyCommands`, `GetUpdates`, `SetWebhook`, `DeleteWebhook`, `GetWebhookInfo` and more. `Call` reaches the rest.
 
-Files go in `Params` as `telegrambot.FilePath(path)`, `FileData(bytes, name)`, `FileURL(url)` or `FileID(id)`. Files that upload are sent as a multipart form, also inside a media group's list:
+Files go in `Params` as `telegrambot.FilePath(path)`, `FileData(bytes, name)`, `FileURL(url)` or `FileID(id)`. Files that upload are sent as a multipart form, also inside a media group's list, with a timeout of their own in place of the HTTP client's: `cfg.UploadTimeout`, 5 minutes unless set:
 
 ```go
 bot.SendMediaGroup(ctx, telegrambot.Params{"chat_id": chatID, "media": []telegrambot.Params{
@@ -200,13 +206,17 @@ bot.SendMediaGroup(ctx, telegrambot.Params{"chat_id": chatID, "media": []telegra
 }})
 ```
 
-A failure Telegram reports is a `*telegrambot.Error` with its code and description. `err.Blocked()` tells a user who blocked the bot, `err.MigrateToChatID` the new ID of a group that became a supergroup. When Telegram answers `429 Too Many Requests` with a wait of up to a minute (`cfg.MaxRetryAfter`), the client waits once and tries again.
+A failure Telegram reports is a `*telegrambot.Error` with its code and description. `err.Blocked()` tells a user who blocked the bot, `err.MigrateToChatID` the new ID of a group that became a supergroup. When Telegram answers `429 Too Many Requests` with a wait of up to a minute (`cfg.MaxRetryAfter`), the client waits once and tries again, unless the wait would end after the context's deadline, as in the webhook.
+
+`DownloadFile` reads the whole file into memory. A local Bot API server started with `--local` answers `getFile` with a path on its own disk, which it doesn't serve, so `DownloadFile` fails with `telegrambot.ErrLocalFile`: read the file from that path, on a disk the application shares with the server.
+
+`GetUpdates` leaves out an update that doesn't decode and returns the others, with an error that joins a `*telegrambot.BadUpdateError` for each one left out. `telegram:poll` reports those and moves past them.
 
 For updates you receive another way, such as from a queue, decode them with `telegrambot.ParseUpdate` and run them with `bot.HandleUpdate(ctx, update)`.
 
 ### The webhook
 
-`telegram:webhook --setup` gives Telegram the webhook URL, `APP_URL` plus `/telegram/{bot}/webhook` unless `TELEGRAM_WEBHOOK_URL` sets another, with a secret token. Telegram sends the secret in the `X-Telegram-Bot-Api-Secret-Token` header, and the route refuses any request without it with `403` before reading the body. Without `TELEGRAM_WEBHOOK_SECRET`, the secret is derived from the token, so it needs no setting and changes with the token. `--drop-pending-updates` drops the updates waiting for the bot.
+`telegram:webhook --setup` gives Telegram the webhook URL, `APP_URL` plus `/telegram/{bot}/webhook` unless `TELEGRAM_WEBHOOK_URL` sets another, with a secret token and the allowed updates. Telegram sends the secret in the `X-Telegram-Bot-Api-Secret-Token` header, and the route refuses any request without it with `403` before reading the body. Without `TELEGRAM_WEBHOOK_SECRET`, the secret is derived from the token, so it needs no setting and changes with the token. `--drop-pending-updates` drops the updates waiting for the bot.
 
 `telegram:webhook` shows the webhook's state, with Telegram's last error. `--remove` removes it, which `telegram:poll` needs.
 
@@ -232,6 +242,8 @@ func TestStartGreets(t *testing.T) {
 
 The fake answers every method with a plausible result (a sent message, `true`, no updates), unless `Respond`, `RespondWith` or `Fail` tells it otherwise, and records each call with its bot, parameters and files. `AssertSent`, `AssertNotSent`, `AssertSentTimes`, `AssertNothingSent` and `Calls` check them. `TextUpdate` and `CallbackUpdate` build updates; for others, post Telegram's JSON with `PostUpdate`.
 
+While the fake is installed, Bot API calls skip the application's HTTP client and its fakes, so a test can fake another API with `httpclienttest`, such as the weather service of `/weather`, and still find the replies in the Telegram fake. Without it, Bot API calls go through the application's HTTP client, and an `httpclienttest` fake sees them as requests to `api.telegram.org/bot/...`, without the token.
+
 The package's own tests run with `go test -race ./...`.
 
 ## Configuration
@@ -245,7 +257,7 @@ The package's own tests run with `go test -race ./...`.
 | `TELEGRAM_WEBHOOK_URL` | `APP_URL` + the route | The URL `telegram:webhook --setup` gives Telegram |
 | `TELEGRAM_WEBHOOK_SECRET` | derived from the token | The secret token Telegram sends with each update |
 | `TELEGRAM_CERTIFICATE_PATH` | | A self-signed certificate to upload with the webhook |
-| `TELEGRAM_ALLOWED_UPDATES` | Telegram's default | The update types to receive, separated by commas |
+| `TELEGRAM_ALLOWED_UPDATES` | Telegram's default | The update types to receive, separated by commas. Unset, an empty list is sent, which also clears a list Telegram was given before |
 | `TELEGRAM_WEBHOOK_MAX_CONNECTIONS` | Telegram's default, 40 | How many connections Telegram may open to the webhook |
 | `TELEGRAM_API_BASE_URL` | `https://api.telegram.org` | Another Bot API server, such as a local one |
 | `TELEGRAM_WEBHOOK_PATH` | `/telegram/{bot}/webhook` | The webhook route's path |
@@ -263,7 +275,8 @@ The application refuses to start when the configuration is wrong: a token that i
 - **Commands are configured, not added at runtime:** there is no `addCommand` or `removeCommand`, and `command_groups` and `shared_commands` are Go slices you concatenate. Commands are values, so there is no dependency resolution from the container.
 - **Parameters:** methods take `telegrambot.Params` maps as the PHP SDK takes arrays, and return typed results. The typed objects cover the common fields; `Update.Raw` holds the update as Telegram sent it.
 - **Downloads:** `DownloadFile` downloads a file without exposing the URL, which holds the token, instead of a URL helper.
-- **Not ported:** asynchronous requests (use goroutines or queued jobs), `getLastResponse`, the `telegram:publish` command (configuration comes from the environment), custom HTTP client handlers (requests go through Laravel Go's HTTP client and its fakes), Telegram Passport, and the `Emojify` helper.
+- **Patterns:** they ignore case as the PHP SDK's do, but without its `x` flag, so a space in an expression counts.
+- **Not ported:** asynchronous requests (use goroutines or queued jobs), `getLastResponse`, the `telegram:publish` command (configuration comes from the environment), custom HTTP client handlers (requests go through Laravel Go's HTTP client and its fakes), Telegram Passport (`Message.PassportData` holds its JSON), and the `Emojify` helper.
 
 ## Contributing
 

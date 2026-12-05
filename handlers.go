@@ -18,7 +18,10 @@ type HandlerFunc func(c *Context) error
 type Handler struct {
 	// Type is the update type, as Telegram names its field, such as
 	// "message" or "callback_query"; a message type after a dot, such as
-	// "message.photo"; or "*" for every update.
+	// "message.photo" or "message.successful_payment"; or "*" for every
+	// update. The message types are those of [Message.Type] and the PHP
+	// SDK's, and the application refuses to start with another one, which
+	// would never run.
 	Type   string
 	Handle HandlerFunc
 }
@@ -57,6 +60,9 @@ func checkHandlers(handlers []Handler, where string) error {
 		if !handlerTypePattern.MatchString(handler.Type) {
 			return fmt.Errorf("telegram: %s: %q isn't an update type such as \"message\", \"message.photo\" or \"*\"", where, handler.Type)
 		}
+		if _, messageType, typed := strings.Cut(handler.Type, "."); typed && messageTypes[messageType] == "" {
+			return fmt.Errorf("telegram: %s: the %s handler would never run: %q isn't a message type, such as \"photo\" or \"successful_payment\"", where, handler.Type, messageType)
+		}
 		if handler.Handle == nil {
 			return fmt.Errorf("telegram: %s: the %s handler has no function", where, handler.Type)
 		}
@@ -77,7 +83,7 @@ func (h Handler) matches(u *Update, commandRan bool) bool {
 		return false
 	}
 
-	return !typed || u.EffectiveMessage().Type() == messageType
+	return !typed || u.EffectiveMessage().Type() == messageTypes[messageType]
 }
 
 // UpdateReceived is the event of every update a bot receives, by webhook or
@@ -131,6 +137,9 @@ func (c *Context) Reply(text string, params ...Params) (*Message, error) {
 // the update's chat, as the PHP SDK's replyWith methods do:
 //
 //	c.ReplyWith("sendPhoto", telegrambot.Params{"photo": telegrambot.FilePath("storage/app/chart.png")})
+//
+// A reply to a business message takes its business_connection_id too, so
+// it goes out on behalf of the business account.
 func (c *Context) ReplyWith(method string, params Params) (*Message, error) {
 	params, err := c.inChat(params)
 	if err != nil {
@@ -201,6 +210,9 @@ func (c *Context) inChat(params Params) (Params, error) {
 	defaults := Params{"chat_id": chat.ID}
 	if m := c.Message(); m != nil && m.IsTopicMessage && m.MessageThreadID != 0 {
 		defaults["message_thread_id"] = m.MessageThreadID
+	}
+	if m := c.Message(); m != nil && m.BusinessConnectionID != "" {
+		defaults["business_connection_id"] = m.BusinessConnectionID
 	}
 
 	return merge(defaults, []Params{params}), nil

@@ -1,6 +1,7 @@
 package telegrambot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -116,9 +117,7 @@ func (w *webhookCommand) setUp(ctx context.Context, c *console.Console, bot *Bot
 	if bot.cfg.Certificate != "" {
 		params["certificate"] = FilePath(bot.cfg.Certificate)
 	}
-	if len(bot.cfg.AllowedUpdates) > 0 {
-		params["allowed_updates"] = bot.cfg.AllowedUpdates
-	}
+	params["allowed_updates"] = allowedUpdates(bot)
 	if bot.cfg.MaxConnections > 0 {
 		params["max_connections"] = bot.cfg.MaxConnections
 	}
@@ -220,9 +219,7 @@ func (p *pollCommand) Run(ctx context.Context, c *console.Console) error {
 	} else {
 		c.Infof("Polling the %s bot for updates. Press Ctrl+C to stop.", bot.name)
 	}
-	if len(bot.cfg.AllowedUpdates) > 0 {
-		params["allowed_updates"] = bot.cfg.AllowedUpdates
-	}
+	params["allowed_updates"] = allowedUpdates(bot)
 
 	var offset, requested int64
 	handled := 0
@@ -233,7 +230,8 @@ func (p *pollCommand) Run(ctx context.Context, c *console.Console) error {
 		}
 		requested = offset
 		updates, err := bot.GetUpdates(ctx, params)
-		if err != nil {
+		bad := badUpdates(err)
+		if err != nil && len(bad) == 0 {
 			if ctx.Err() != nil {
 				break
 			}
@@ -253,14 +251,26 @@ func (p *pollCommand) Run(ctx context.Context, c *console.Console) error {
 		}
 		delay = time.Second
 
-		for _, update := range updates {
+		// Handle the updates in order, and move past the ones that don't
+		// decode, so that Telegram doesn't send them again and again.
+		for _, item := range inOrder(updates, bad) {
 			if ctx.Err() != nil {
 				break
 			}
-			c.Verbosef("Update %d: %s", update.UpdateID, update.Type())
-			bot.HandleUpdate(ctx, update)
-			offset = update.UpdateID + 1
-			handled++
+			if item.bad != nil {
+				c.Warnf("Skipped an update: %v", item.bad)
+				laravel.Report(ctx, item.bad)
+				if item.id == 0 {
+					// Its ID didn't decode either: there is nothing to
+					// move past.
+					continue
+				}
+			} else {
+				c.Verbosef("Update %d: %s", item.id, item.update.Type())
+				bot.HandleUpdate(ctx, item.update)
+				handled++
+			}
+			offset = item.id + 1
 		}
 		if p.once {
 			break
@@ -281,6 +291,57 @@ func (p *pollCommand) Run(ctx context.Context, c *console.Console) error {
 	}
 
 	return nil
+}
+
+// allowedUpdates returns the allowed_updates parameter of a bot. An empty
+// list stands for Telegram's default; leaving the parameter out would keep
+// the list Telegram was given last.
+func allowedUpdates(bot *Bot) []string {
+	if len(bot.cfg.AllowedUpdates) == 0 {
+		return []string{}
+	}
+
+	return bot.cfg.AllowedUpdates
+}
+
+// badUpdates returns the updates that GetUpdates left out, if err is about
+// them alone.
+func badUpdates(err error) []*BadUpdateError {
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return nil
+	}
+	var bad []*BadUpdateError
+	for _, err := range joined.Unwrap() {
+		failure, ok := err.(*BadUpdateError)
+		if !ok {
+			return nil
+		}
+		bad = append(bad, failure)
+	}
+
+	return bad
+}
+
+// polled is an update of a getUpdates batch, or one that doesn't decode.
+type polled struct {
+	id     int64
+	update *Update
+	bad    *BadUpdateError
+}
+
+// inOrder returns the updates and the bad ones in the order of their IDs.
+func inOrder(updates []*Update, bad []*BadUpdateError) []polled {
+	items := make([]polled, 0, len(updates)+len(bad))
+	for _, update := range updates {
+		items = append(items, polled{id: update.UpdateID, update: update})
+	}
+	for _, failure := range bad {
+		items = append(items, polled{id: failure.UpdateID, bad: failure})
+	}
+	slices.SortStableFunc(items, func(a, b polled) int { return cmp.Compare(a.id, b.id) })
+
+	return items
 }
 
 // commandsCommand is telegram:commands, which puts the bots' commands in

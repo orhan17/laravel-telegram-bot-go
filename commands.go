@@ -187,7 +187,9 @@ var argNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // compilePattern turns a pattern such as "{name} {age: \d+}" into a regular
 // expression that matches the arguments in order. Each argument is a word
 // unless the pattern gives its own expression, and a missing argument leaves
-// those after it missing too.
+// those after it missing too. An argument ends at a space or the end of the
+// text, so "{mode: on|off}" doesn't take "on" from "onward", and the
+// expression ignores case, as the PHP SDK's does.
 func compilePattern(pattern string) (*regexp.Regexp, error) {
 	type arg struct{ name, expr string }
 	var args []arg
@@ -235,14 +237,10 @@ func compilePattern(pattern string) (*regexp.Regexp, error) {
 
 	expr := ""
 	for i := len(args) - 1; i >= 0; i-- {
-		separator := `\s+`
-		if i == 0 {
-			separator = `\s*`
-		}
-		expr = `(?:` + separator + `(?P<` + args[i].name + `>(?:` + args[i].expr + `))` + expr + `)?`
+		expr = `(?:(?P<` + args[i].name + `>(?:` + args[i].expr + `))(?:\s+|$)` + expr + `)?`
 	}
 
-	return regexp.Compile(`^` + expr)
+	return regexp.Compile(`(?i)^\s*` + expr)
 }
 
 // arguments returns the named arguments in text.

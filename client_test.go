@@ -265,7 +265,7 @@ func TestDownloadingAFile(t *testing.T) {
 	if err != nil || file.FilePath != "files/AgAD" {
 		t.Fatalf("file = %+v, err = %v", file, err)
 	}
-	data, err := main.DownloadFile(client.Context(), "/photos/file_1.jpg")
+	data, err := main.DownloadFile(client.Context(), "photos/file_1.jpg")
 	if err != nil || string(data) != "JPEG" {
 		t.Fatalf("data = %q, err = %v", data, err)
 	}

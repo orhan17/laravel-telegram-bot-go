@@ -23,6 +23,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/httpclient"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
@@ -38,6 +39,14 @@ const DefaultWebhookPath = "/telegram/{bot}/webhook"
 // SecretHeader is the header in which Telegram sends a webhook's secret token.
 const SecretHeader = "X-Telegram-Bot-Api-Secret-Token"
 
+// DefaultWebhookTimeout is how long the webhook route may take to answer
+// unless [Config.WebhookTimeout] says otherwise.
+const DefaultWebhookTimeout = 30 * time.Second
+
+// DefaultUploadTimeout is how long a Bot API call that uploads files may
+// take unless [Config.UploadTimeout] says otherwise.
+const DefaultUploadTimeout = 5 * time.Minute
+
 // Config is the package's configuration. Register fills it from the
 // environment, then applies the functions passed to [New].
 type Config struct {
@@ -45,7 +54,8 @@ type Config struct {
 	// TELEGRAM_DEFAULT_BOT sets it, and it is "main" unless set.
 	Default string
 	// Bots are the bots by name. TELEGRAM_BOT_TOKEN and the variables next
-	// to it add the default bot; TELEGRAM_BOTS lists more of them.
+	// to it add the default bot; TELEGRAM_BOTS lists more of them, and may
+	// list the default bot too.
 	Bots map[string]BotConfig
 	// BaseURL is the Bot API server. TELEGRAM_API_BASE_URL sets it.
 	BaseURL string
@@ -54,8 +64,19 @@ type Config struct {
 	WebhookPath string
 	// MaxRetryAfter is the longest wait the client accepts when Telegram
 	// answers 429 Too Many Requests. It waits once and tries again; a
-	// longer wait fails the call.
+	// longer wait fails the call, and so does a wait that would end after
+	// the context's deadline, such as the webhook's.
 	MaxRetryAfter time.Duration
+	// WebhookTimeout is how long the webhook route may take to answer
+	// before it answers 503, which makes Telegram send the update again.
+	// Commands and handlers run with a deadline a tenth earlier, so calls
+	// that take their context end in time. Zero means
+	// [DefaultWebhookTimeout], and a negative value removes the timeout.
+	WebhookTimeout time.Duration
+	// UploadTimeout is how long a Bot API call that uploads files may
+	// take, in place of the HTTP client's timeout. Zero means
+	// [DefaultUploadTimeout].
+	UploadTimeout time.Duration
 	// Commands are the commands of every bot. A bot's own command with the
 	// same name replaces one of these.
 	Commands []Command
@@ -83,7 +104,8 @@ type BotConfig struct {
 	Certificate string
 	// AllowedUpdates are the update types Telegram sends to the webhook
 	// and to telegram:poll, such as "message" and "callback_query". Empty
-	// means Telegram's default, every type but a few.
+	// means Telegram's default, every type but a few: the commands send an
+	// empty list, which also clears a list Telegram was given before.
 	AllowedUpdates []string
 	// MaxConnections is how many connections Telegram may open to the
 	// webhook at once, from 1 to 100. Zero leaves Telegram's default, 40.
@@ -102,6 +124,8 @@ type Telegram struct {
 	bots      map[string]*Bot
 	transport http.RoundTripper
 	fake      atomic.Pointer[http.RoundTripper]
+	// faked sends the Bot API calls while a test's fake is installed.
+	faked *httpclient.Client
 }
 
 // New returns the package. Each configure function changes the settings that
@@ -120,6 +144,8 @@ func (t *Telegram) Register(app *laravel.Registrar) error {
 	cfg.BaseURL = strings.TrimRight(cmp.Or(cfg.BaseURL, DefaultBaseURL), "/")
 	cfg.WebhookPath = cmp.Or(cfg.WebhookPath, DefaultWebhookPath)
 	cfg.Default = cmp.Or(cfg.Default, "main")
+	cfg.WebhookTimeout = cmp.Or(cfg.WebhookTimeout, DefaultWebhookTimeout)
+	cfg.UploadTimeout = cmp.Or(cfg.UploadTimeout, DefaultUploadTimeout)
 
 	if !strings.Contains(cfg.WebhookPath, "{bot}") || !strings.HasPrefix(cfg.WebhookPath, "/") {
 		return fmt.Errorf("telegram: the webhook path %q needs to start with / and hold a {bot} segment", cfg.WebhookPath)
@@ -143,11 +169,16 @@ func (t *Telegram) Register(app *laravel.Registrar) error {
 	t.cfg = cfg
 	t.bots = bots
 	t.transport = &transport{tg: t, next: tokenTransport{next: defaultTransport()}}
+	// A test's fake of the Bot API answers through a client of its own, so
+	// that an httpclienttest fake of the application's other HTTP APIs
+	// doesn't answer the Bot API calls first.
+	t.faked = httpclient.New(httpclient.Options{BasePath: app.Config().App.BasePath}).Transport(t.transport)
 
 	app.Services(t)
 	app.Bare(func(route *routing.Router, _ *config.Config) {
 		route.Post(cfg.WebhookPath, t.webhook).
 			Name("telegram.webhook").
+			Timeout(cfg.WebhookTimeout).
 			Middleware(verifySecret{tg: t}).
 			Limits(web.Limits{Fields: web.NoLimit})
 	})
@@ -161,7 +192,8 @@ var _ laravel.Package = (*Telegram)(nil)
 // fromEnv reads the settings from the environment. The default bot comes
 // from TELEGRAM_BOT_TOKEN and its neighbours, and each name in TELEGRAM_BOTS
 // from the same variables with the name after TELEGRAM_, such as
-// TELEGRAM_SUPPORT_BOT_TOKEN.
+// TELEGRAM_SUPPORT_BOT_TOKEN. The default bot may be listed too: it keeps
+// the settings of TELEGRAM_BOT_TOKEN unless its own token variable is set.
 func fromEnv(env *config.Env) Config {
 	cfg := Config{
 		Default:       env.String("TELEGRAM_DEFAULT_BOT", "main"),
@@ -188,7 +220,10 @@ func fromEnv(env *config.Env) Config {
 		cfg.Bots[cfg.Default] = bot
 	}
 	for _, name := range env.List("TELEGRAM_BOTS") {
-		bot, _ := read("TELEGRAM_" + envName(name) + "_")
+		bot, ok := read("TELEGRAM_" + envName(name) + "_")
+		if _, read := cfg.Bots[name]; read && !ok {
+			continue
+		}
 		cfg.Bots[name] = bot
 	}
 

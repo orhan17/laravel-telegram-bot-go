@@ -11,7 +11,9 @@
 //	}
 //
 // The fake answers every Bot API method with a plausible result unless told
-// otherwise, records each call, and never reaches Telegram.
+// otherwise, records each call, and never reaches Telegram. While it is
+// installed, Bot API calls skip the application's HTTP client and its
+// fakes, so a test may fake other HTTP APIs with httpclienttest.
 package telegrambottest
 
 import (

@@ -153,7 +153,9 @@ func (u *Update) EffectiveUser() *User {
 }
 
 // Type returns what the message holds, such as "text", "photo" or
-// "location", or "" for a kind this package doesn't name.
+// "successful_payment", or "" for a kind this package doesn't name. It
+// names the types of the PHP SDK's Message::TYPES, with the video chat
+// events under Telegram's current names, such as "video_chat_started".
 func (m *Message) Type() string {
 	if m == nil {
 		return ""
@@ -197,9 +199,64 @@ func (m *Message) Type() string {
 		return "pinned_message"
 	case m.WebAppData != nil:
 		return "web_app_data"
+	case m.Game != nil:
+		return "game"
+	case len(m.NewChatPhoto) > 0:
+		return "new_chat_photo"
+	case m.DeleteChatPhoto:
+		return "delete_chat_photo"
+	case m.GroupChatCreated:
+		return "group_chat_created"
+	case m.SupergroupChatCreated:
+		return "supergroup_chat_created"
+	case m.ChannelChatCreated:
+		return "channel_chat_created"
+	case m.MigrateToChatID != 0:
+		return "migrate_to_chat_id"
+	case m.MigrateFromChatID != 0:
+		return "migrate_from_chat_id"
+	case m.Invoice != nil:
+		return "invoice"
+	case m.SuccessfulPayment != nil:
+		return "successful_payment"
+	case m.PassportData != nil:
+		return "passport_data"
+	case m.ProximityAlertTriggered != nil:
+		return "proximity_alert_triggered"
+	case m.VideoChatStarted != nil:
+		return "video_chat_started"
+	case m.VideoChatEnded != nil:
+		return "video_chat_ended"
+	case m.VideoChatParticipantsInvited != nil:
+		return "video_chat_participants_invited"
 	}
 
 	return ""
+}
+
+// messageTypes maps each message type a handler may name after a dot, as
+// in "message.photo", to the type [Message.Type] returns for it. Besides
+// those types, it holds the PHP SDK's older names: "new_chat_member",
+// which Telegram sends next to "new_chat_members", and the voice chat
+// events that Telegram renamed to video chats.
+var messageTypes = map[string]string{
+	"new_chat_member":                 "new_chat_members",
+	"voice_chat_started":              "video_chat_started",
+	"voice_chat_ended":                "video_chat_ended",
+	"voice_chat_participants_invited": "video_chat_participants_invited",
+}
+
+func init() {
+	for _, name := range []string{
+		"text", "animation", "audio", "document", "photo", "sticker", "video", "video_note", "voice",
+		"contact", "dice", "poll", "venue", "location", "new_chat_members", "left_chat_member",
+		"new_chat_title", "pinned_message", "web_app_data", "game", "new_chat_photo", "delete_chat_photo",
+		"group_chat_created", "supergroup_chat_created", "channel_chat_created", "migrate_to_chat_id",
+		"migrate_from_chat_id", "invoice", "successful_payment", "passport_data", "proximity_alert_triggered",
+		"video_chat_started", "video_chat_ended", "video_chat_participants_invited",
+	} {
+		messageTypes[name] = name
+	}
 }
 
 // EntityText returns the part of the message's text, or of its caption

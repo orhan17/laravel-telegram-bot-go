@@ -102,19 +102,31 @@ func asFile(value any) (InputFile, bool) {
 	return InputFile{}, false
 }
 
+// ErrLocalFile is the error of [Bot.DownloadFile] for a path on the disk of
+// a local Bot API server.
+var ErrLocalFile = errors.New("telegram: the file is on the local Bot API server's disk, so read it from there")
+
 // DownloadFile downloads a file the bot received, by the FilePath that
 // [Bot.GetFile] returns. The download URL holds the token, so the package
-// builds it only on the way out, as for other calls.
+// builds it only on the way out, as for other calls. The whole file is
+// read into memory, and Telegram's servers serve files of up to 20 MB.
+//
+// A local Bot API server started with --local answers getFile with an
+// absolute path on its own disk, which it doesn't serve. DownloadFile then
+// fails with [ErrLocalFile]: read the file from that path, on a disk the
+// application shares with the server.
 func (b *Bot) DownloadFile(ctx context.Context, filePath string) ([]byte, error) {
 	if b.err != nil {
 		return nil, b.err
 	}
-	filePath = strings.TrimPrefix(filePath, "/")
+	if strings.HasPrefix(filePath, "/") {
+		return nil, fmt.Errorf("%w: %s", ErrLocalFile, b.redactText(filePath))
+	}
 	if filePath == "" || strings.Contains(filePath, "..") {
-		return nil, fmt.Errorf("telegram: %q isn't a file path from getFile", filePath)
+		return nil, fmt.Errorf("telegram: %q isn't a file path from getFile", b.redactText(filePath))
 	}
 
-	res, err := httpclient.Transport(b.tg.transport).Timeout(2*time.Minute).Get(b.context(ctx), b.tg.cfg.BaseURL+"/file/bot/"+filePath)
+	res, err := b.client().Timeout(2*time.Minute).Get(b.context(ctx), b.tg.cfg.BaseURL+"/file/bot/"+filePath)
 	if status, ok := errors.AsType[*httpclient.StatusError](err); ok && status.Response != nil {
 		res, err = status.Response, nil
 	}

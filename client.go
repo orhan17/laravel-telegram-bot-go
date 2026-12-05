@@ -82,9 +82,14 @@ func (b *Bot) call(ctx context.Context, method string, params Params) (jsontext.
 	if !methodPattern.MatchString(method) {
 		return nil, fmt.Errorf("telegram: %q isn't a Bot API method", method)
 	}
-	build, err := encode(params)
+	build, uploads, err := encode(params)
 	if err != nil {
 		return nil, fmt.Errorf("telegram: the %s parameters don't encode: %w", method, err)
+	}
+	// An upload may take much longer than the HTTP client's timeout, and
+	// one cut short may still have posted the message.
+	if uploads {
+		build = withTimeout(build, b.tg.cfg.UploadTimeout)
 	}
 	if wait := pollTimeout(method, params); wait > 0 {
 		build = withTimeout(build, wait+15*time.Second)
@@ -93,7 +98,7 @@ func (b *Bot) call(ctx context.Context, method string, params Params) (jsontext.
 	ctx = b.context(ctx)
 	endpoint := b.tg.cfg.BaseURL + "/bot/" + method
 	for attempt := 1; ; attempt++ {
-		res, err := build(httpclient.Transport(b.tg.transport)).Post(ctx, endpoint)
+		res, err := build(b.client()).Post(ctx, endpoint)
 		// An application whose HTTP client ensures success gets the Bot
 		// API's answer as a StatusError. Read it the same way.
 		if status, ok := errors.AsType[*httpclient.StatusError](err); ok && status.Response != nil {
@@ -109,9 +114,14 @@ func (b *Bot) call(ctx context.Context, method string, params Params) (jsontext.
 		}
 
 		// Telegram asks to wait when the bot sends too fast. Wait once,
-		// if it isn't long, and leave longer waits to the caller.
+		// if it isn't long, and leave longer waits to the caller. A wait
+		// past ctx's deadline, such as the webhook's, would only end in
+		// ctx's error, so the caller gets Telegram's at once.
 		wait := time.Duration(failure.RetryAfter) * time.Second
 		if failure.Code != http.StatusTooManyRequests || attempt > 1 || wait <= 0 || wait > b.tg.cfg.MaxRetryAfter {
+			return nil, failure
+		}
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait {
 			return nil, failure
 		}
 
@@ -123,6 +133,18 @@ func (b *Bot) call(ctx context.Context, method string, params Params) (jsontext.
 		case <-timer.C:
 		}
 	}
+}
+
+// client returns the HTTP client that sends the bot's calls: the
+// application's, or while a test's fake of the Bot API is installed, the
+// package's own, which an httpclienttest fake of the application's other
+// HTTP APIs doesn't wrap.
+func (b *Bot) client() *httpclient.Client {
+	if b.tg.fake.Load() != nil {
+		return b.tg.faked
+	}
+
+	return httpclient.Transport(b.tg.transport)
 }
 
 // context returns ctx with the bot's token for tokenTransport and its name
@@ -170,7 +192,10 @@ func decode(bot, method string, res *httpclient.Response) (jsontext.Value, *Erro
 		} `json:"parameters"`
 	}
 
-	if err := json.Unmarshal(res.Body, &answer); err != nil {
+	// The result is only kept here, and decoded strictly later. Invalid
+	// UTF-8 or a duplicate name in one of many updates mustn't fail the
+	// others.
+	if err := json.Unmarshal(res.Body, &answer, lenient...); err != nil {
 		if res.Successful() {
 			return nil, &Error{Bot: bot, Method: method, Code: res.Status, Description: "the response is not JSON"}
 		}
@@ -292,22 +317,22 @@ func (e redactedError) Error() string { return strings.ReplaceAll(e.err.Error(),
 func (e redactedError) Unwrap() error { return e.err }
 
 // encode returns a function that gives the client the request body: JSON,
-// or a multipart form when params upload files.
-func encode(params Params) (func(c *httpclient.Client) *httpclient.Client, error) {
+// or a multipart form when params upload files, and whether they do.
+func encode(params Params) (func(c *httpclient.Client) *httpclient.Client, bool, error) {
 	var uploads []upload
 	body := make(map[string]any, len(params))
 	for _, key := range sortedKeys(params) {
 		value := params[key]
 		if file, ok := asFile(value); ok && file.uploads() {
 			if err := file.check(); err != nil {
-				return nil, fmt.Errorf("%s: %w", key, err)
+				return nil, false, fmt.Errorf("%s: %w", key, err)
 			}
 			uploads = append(uploads, upload{field: key, file: file})
 			continue
 		}
 		replaced, err := attachments(value, &uploads)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", key, err)
+			return nil, false, fmt.Errorf("%s: %w", key, err)
 		}
 		body[key] = replaced
 	}
@@ -315,12 +340,12 @@ func encode(params Params) (func(c *httpclient.Client) *httpclient.Client, error
 	if len(uploads) == 0 {
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 
 		return func(c *httpclient.Client) *httpclient.Client {
 			return c.Body(encoded, "application/json")
-		}, nil
+		}, false, nil
 	}
 
 	form := url.Values{}
@@ -331,7 +356,7 @@ func encode(params Params) (func(c *httpclient.Client) *httpclient.Client, error
 		}
 		encoded, err := json.Marshal(value)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", key, err)
+			return nil, false, fmt.Errorf("%s: %w", key, err)
 		}
 		form.Set(key, string(encoded))
 	}
@@ -343,7 +368,7 @@ func encode(params Params) (func(c *httpclient.Client) *httpclient.Client, error
 		}
 
 		return c
-	}, nil
+	}, true, nil
 }
 
 type upload struct {

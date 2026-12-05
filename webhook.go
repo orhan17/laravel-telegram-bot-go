@@ -1,6 +1,7 @@
 package telegrambot
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"io"
@@ -34,14 +35,25 @@ func (v verifySecret) Handle(r *web.Request, next web.Next) *web.Response {
 // webhook answers Telegram's request with 200 OK once the update is
 // handled. Telegram retries anything else, so an update that doesn't
 // decode, or a handler that fails, is reported instead.
+//
+// The route answers 503 after Config.WebhookTimeout, which makes Telegram
+// send the update again, so the handlers run with a deadline a tenth
+// earlier: a call that takes the context, or a 429 wait that wouldn't fit,
+// fails in time for the 200 OK.
 func (t *Telegram) webhook(r *web.Request) *web.Response {
 	bot := t.bots[r.PathValue("bot")]
+	var ctx context.Context = r
+	if timeout := t.cfg.WebhookTimeout; timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(r, timeout-timeout/10)
+		defer cancel()
+	}
 
 	body, err := io.ReadAll(r.Body)
 	if err == nil {
 		var update *Update
 		if update, err = ParseUpdate(body); err == nil {
-			bot.HandleUpdate(r, update)
+			bot.HandleUpdate(ctx, update)
 		}
 	}
 	if err != nil {
